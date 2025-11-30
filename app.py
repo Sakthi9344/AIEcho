@@ -1,356 +1,251 @@
-import os
-import re
-import warnings
-warnings.filterwarnings('ignore')
-
+import streamlit as st
+import joblib
 import pandas as pd
-import numpy as np
-from tqdm import tqdm
-
-# Visualization
 import matplotlib.pyplot as plt
 import seaborn as sns
-
-# NLP
-import nltk
+from sentence_transformers import SentenceTransformer
 from nltk.corpus import stopwords
 from nltk.stem import WordNetLemmatizer
-from nltk.tokenize import word_tokenize
+import nltk, re, gensim
+from gensim import corpora
+from wordcloud import WordCloud
 
-# Feature extraction & models
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.model_selection import train_test_split, GridSearchCV
-from sklearn.linear_model import LogisticRegression
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_score,
-                             classification_report, confusion_matrix, roc_auc_score)
-from sklearn.preprocessing import LabelBinarizer
+nltk.download("stopwords")
+nltk.download("wordnet")
 
-import joblib
+# ============== LOAD MODELS ==============
+clf = joblib.load(r'D:\guvi\Projects\.venv\project5\sentiment_model.pkl')
+bert_model = joblib.load(r'D:\guvi\Projects\.venv\project5\bert_encoder.pkl')
+le = joblib.load(r'D:\guvi\Projects\.venv\project5\label_encoder.pkl')
 
-# Streamlit (for dashboard). When running as a script, Streamlit will use its own runner.
-try:
-    import streamlit as st
-    STREAMLIT_AVAILABLE = True
-except Exception:
-    STREAMLIT_AVAILABLE = False
-
-# File path (use the uploaded file path)
-DATA_PATH = r'D:\guvi\Projects\.venv\project_5_AIEcho\chatgpt_style_reviews_dataset.xlsx - Sheet1.csv'
-
-# ---------------------------
-# Utility / Preprocessing
-# ---------------------------
-
-nltk_data_needed = ['punkt', 'punkt_tab', 'wordnet', 'stopwords', 'omw-1.4']
-
-for pkg in nltk_data_needed:
-    try:
-        nltk.data.find(pkg)
-    except Exception:
-        nltk.download(pkg)
-
-STOPWORDS = set(stopwords.words('english'))
+# ============== TEXT CLEANING ==============
+stop_words = set(stopwords.words("english"))
 lemmatizer = WordNetLemmatizer()
 
-
-def clean_text(text: str) -> str:
-    if pd.isnull(text):
-        return ""
-    text = str(text)
-    # Lowercase
-    text = text.lower()
-    # Remove URLs
-    text = re.sub(r'https?://\S+|www\.\S+', '', text)
-    # Remove mentions and hashtags
-    text = re.sub(r'@\w+|#', '', text)
-    # Remove punctuation and digits
-    text = re.sub(r'[^a-z\s]', ' ', text)
-    # Collapse multiple spaces
-    text = re.sub(r'\s+', ' ', text).strip()
-    return text
+def clean_text(text):
+    text = re.sub(r"[^a-zA-Z ]","",str(text).lower())
+    return " ".join([lemmatizer.lemmatize(w) for w in text.split() if w not in stop_words])
 
 
-def tokenize_and_lemmatize(text: str):
-    tokens = word_tokenize(text)
-    tokens = [t for t in tokens if t not in STOPWORDS and len(t) > 1]
-    lemmas = [lemmatizer.lemmatize(t) for t in tokens]
-    return ' '.join(lemmas)
+# ============== STREAMLIT UI ==============
+st.title("📊 Sentiment Analysis | Prediction + EDA Dashboard")
 
-# ---------------------------
-# Load and prepare dataset
-# ---------------------------
-
-def load_data(path=DATA_PATH):
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Data file not found at {path}. Please check path.")
-    try:
-        df = pd.read_csv(path)
-    except Exception:
-        # fallback: try reading as excel
-        df = pd.read_excel(path)
-    return df
+menu = st.sidebar.selectbox("📌 PAGE SELECTION",["Sentiment Prediction","EDA Dashboard"])
 
 
-def prepare_dataset(df: pd.DataFrame):
-    # Ensure expected columns exist
-    expected_cols = ['date', 'title', 'review', 'rating', 'username', 'helpful_votes',
-                     'review_length', 'platform', 'language', 'location', 'version', 'verified_purchase']
-    for c in expected_cols:
-        if c not in df.columns:
-            df[c] = np.nan
+# 1 — SENTIMENT PREDICTION PAGE
+if menu == "Sentiment Prediction":
+    user_input = st.text_area("Enter Review Text:")
 
-    # Basic cleaning
-    df['date'] = pd.to_datetime(df['date'], errors='coerce')
-    df['rating'] = pd.to_numeric(df['rating'], errors='coerce')
-    df['review'] = df['review'].fillna('')
-    df['title'] = df['title'].fillna('')
+    if st.button("Predict Sentiment"):
+        cleaned = clean_text(user_input)
+        emb = bert_model.encode([cleaned])
+        pred = clf.predict(emb)[0]
+        st.success(f"Predicted Sentiment → **{le.inverse_transform([pred])[0]}**")
 
-    # Create a unified text field
-    df['text'] = (df['title'].astype(str) + '. ' + df['review'].astype(str)).str.strip()
-    df['text_clean'] = df['text'].apply(clean_text)
-    df['text_lemmatized'] = df['text_clean'].apply(tokenize_and_lemmatize)
 
-    # Handle missing ratings by inferring from text length or assign neutral
-    df['rating'] = df['rating'].fillna(3)
+# 2 — EDA DASHBOARD
 
-    # Label sentiment from rating: 4-5 -> Positive, 3 -> Neutral, 1-2 -> Negative
-    def label_from_rating(r):
-        try:
-            r = float(r)
-        except Exception:
-            return 'Neutral'
-        if r >= 4.0:
-            return 'Positive'
-        elif r == 3.0:
-            return 'Neutral'
-        else:
-            return 'Negative'
+else:
+    
+    st.subheader("📍 Exploratory Data Analysis Dashboard")
 
-    df['sentiment_label'] = df['rating'].apply(label_from_rating)
-    df['sentiment_label'] = df['sentiment_label'].astype('category')
+    df = pd.read_csv(r"D:\guvi\Projects\.venv\project_5_AIEcho\chatgpt_style_reviews_dataset.xlsx - Sheet1.csv")
+    df["sentiment"] = df["rating"].apply(lambda r: 
+                                     "Negative" if r <= 2 else 
+                                     "Neutral"  if r == 3 else 
+                                     "Positive")
+    #1
 
-    # Compute review length if absent
-    df['review_length'] = df['review_length'].fillna(df['review'].str.len())
+    col1, col2 = st.columns(2)
+    with col1:
+        st.subheader("Sentiment Distribution")
 
-    return df
+        fig, ax = plt.subplots(figsize=(6,4))
+        sns.countplot(data=df, x='sentiment', order=['Negative','Neutral','Positive'], ax=ax)
+        ax.set_title("Sentiment Distribution Based on User Ratings")
+        ax.set_xlabel("Sentiment Class")
+        ax.set_ylabel("Count")
+        st.pyplot(fig) 
+    with col2:
+    #2
+        st.subheader("Sentiment vs Rating")
 
-# ---------------------------
-# Exploratory Data Analysis
-# ---------------------------
+        sentiment_rating_ct = pd.crosstab(df['rating'], df['sentiment'])
 
-def plot_rating_distribution(df):
-    plt.figure(figsize=(6,4))
-    sns.countplot(x='rating', data=df, order=sorted(df['rating'].dropna().unique()))
-    plt.title('Rating Distribution')
-    plt.xlabel('Rating')
-    plt.ylabel('Count')
+        fig, ax = plt.subplots(figsize=(8,5))
+        sentiment_rating_ct.plot(kind='bar', stacked=True, colormap='coolwarm', ax=ax)
+        plt.title("Sentiment Distribution by Rating")
+        plt.xlabel("Rating")
+        plt.ylabel("Count")
+        plt.legend(title="Sentiment")
+        plt.xticks(rotation=0)
+        st.pyplot(fig)
+    
+    col3, col4 = st.columns(2)
+
+    with col3:
+    #4
+        st.subheader("✅ Sentiment by Verified Purchase Status")
+
+        df['verified_purchase'] = df['verified_purchase'].str.strip().str.capitalize()
+
+        plt.figure(figsize=(8,5))
+        sns.countplot(data=df, x='sentiment', hue='verified_purchase',
+                    order=['Negative','Neutral','Positive'], palette='Set2')
+        plt.title("Sentiment Distribution: Verified vs Unverified Users")
+        plt.xlabel("Sentiment")
+        plt.ylabel("Count")
+        plt.legend(title="Verified Purchase")
+        plt.tight_layout()
+        st.pyplot(plt.gcf())
+    
+    with col4:
+    #5
+        st.subheader("📏 Review Length vs Sentiment")
+
+        df['review_length'] = pd.to_numeric(df['review_length'], errors='coerce')
+
+        sentiment_map = {'Negative': 1, 'Neutral': 2, 'Positive': 3}
+        df['sentiment_score'] = df['sentiment'].map(sentiment_map)
+
+        plt.figure(figsize=(8,5))
+        sns.boxplot(data=df, x='sentiment', y='review_length', order=['Negative','Neutral','Positive'], palette='coolwarm')
+        plt.title("Review Length Distribution by Sentiment")
+        plt.xlabel("Sentiment")
+        plt.ylabel("Review Length (number of words/characters)")
+        plt.tight_layout()
+        st.pyplot(plt.gcf())
+    
+
+
+    #8
+    st.subheader("📱 Platform vs Sentiment Comparison")
+
+    platform_sentiment = df.groupby(['platform', 'sentiment']).size().reset_index(name='count')
+
+    plt.figure(figsize=(8,5))
+    sns.barplot(data=platform_sentiment, x='platform', y='count', hue='sentiment',
+                order=df['platform'].value_counts().index)
+    plt.title("Sentiment Distribution Across Platforms")
+    plt.xlabel("Platform")
+    plt.ylabel("Review Count")
+    plt.legend(title="Sentiment")
     plt.tight_layout()
-    plt.show()
 
+    st.pyplot(plt.gcf())
+    
+    col5,col6 = st.columns(2)
 
-def plot_sentiment_distribution(df):
-    plt.figure(figsize=(6,4))
-    order = ['Positive', 'Neutral', 'Negative']
-    sns.countplot(x='sentiment_label', data=df, order=order)
-    plt.title('Sentiment Distribution')
-    plt.xlabel('Sentiment')
-    plt.ylabel('Count')
-    plt.tight_layout()
-    plt.show()
+    with col5:
+        #10
+        st.subheader("📊 Rating Distribution (1–5 Stars)")
 
+        df['rating'] = pd.to_numeric(df['rating'], errors='coerce')
 
-def plot_avg_rating_over_time(df, freq='M'):
-    df2 = df.copy()
-    df2 = df2.dropna(subset=['date'])
-    df2.set_index('date', inplace=True)
-    series = df2['rating'].resample(freq).mean()
-    plt.figure(figsize=(10,4))
-    series.plot(marker='o')
-    plt.title(f'Average Rating Over Time (resampled {freq})')
-    plt.ylabel('Average Rating')
-    plt.xlabel('Date')
-    plt.tight_layout()
-    plt.show()
+        plt.figure(figsize=(6,6))
+        sns.countplot(data=df, x='rating', palette='viridis')
+        plt.title("Distribution of Review Ratings")
+        plt.xlabel("Rating (1 = Worst, 5 = Best)")
+        plt.ylabel("Number of Reviews")
+        st.pyplot(plt.gcf())
+    
+    with col6:
+        #11
+        st.subheader("👍👎 Helpful Review Analysis")
 
+        HELPFUL_THRESHOLD = 10   
 
-def top_keywords_by_sentiment(df, top_n=30):
-    from collections import Counter
-    keywords = {}
-    for sentiment in ['Positive', 'Neutral', 'Negative']:
-        subset = df[df['sentiment_label']==sentiment]
-        all_text = ' '.join(subset['text_lemmatized'].astype(str).tolist())
-        tokens = all_text.split()
-        c = Counter(tokens).most_common(top_n)
-        keywords[sentiment] = c
-    return keywords
+        df['helpful_status'] = df['helpful_votes'].apply(lambda x: '👍Helpful (≥10 votes)' if x >= HELPFUL_THRESHOLD 
+                                                        else '👎 Less Helpful (<10 votes)')
 
-# ---------------------------
-# Feature extraction & Modeling
-# ---------------------------
+        helpful_counts = df['helpful_status'].value_counts()
 
-def train_models(df, test_size=0.2, random_state=42):
-    X = df['text_lemmatized'].astype(str)
-    y = df['sentiment_label']
-
-    tfidf = TfidfVectorizer(max_features=10000, ngram_range=(1,2))
-    X_tfidf = tfidf.fit_transform(X)
-
-    X_train, X_test, y_train, y_test = train_test_split(X_tfidf, y, test_size=test_size, random_state=random_state, stratify=y)
-
-    # Logistic Regression baseline
-    lr = LogisticRegression(max_iter=1000)
-    lr.fit(X_train, y_train)
-    y_pred_lr = lr.predict(X_test)
-
-    # Random Forest (optional)
-    rf = RandomForestClassifier(n_estimators=200, random_state=random_state)
-    rf.fit(X_train, y_train)
-    y_pred_rf = rf.predict(X_test)
-
-    # Collect metrics
-    results = {}
-    for name, model, y_pred in [('LogisticRegression', lr, y_pred_lr), ('RandomForest', rf, y_pred_rf)]:
-        acc = accuracy_score(y_test, y_pred)
-        prec = precision_score(y_test, y_pred, average='weighted', zero_division=0)
-        rec = recall_score(y_test, y_pred, average='weighted', zero_division=0)
-        f1 = f1_score(y_test, y_pred, average='weighted', zero_division=0)
-        results[name] = {
-            'model': model,
-            'accuracy': acc,
-            'precision': prec,
-            'recall': rec,
-            'f1_score': f1,
-            'y_test': y_test,
-            'y_pred': y_pred
-        }
-
-    return tfidf, results
-
-# ---------------------------
-# Evaluation helpers
-# ---------------------------
-
-def print_evaluation(results):
-    for name, r in results.items():
-        print('Model:', name)
-        print('Accuracy:', r['accuracy'])
-        print('Precision:', r['precision'])
-        print('Recall:', r['recall'])
-        print('F1-score:', r['f1_score'])
-        print('\nClassification Report:')
-        print(classification_report(r['y_test'], r['y_pred'], zero_division=0))
-        print('\nConfusion Matrix:')
-        cm = confusion_matrix(r['y_test'], r['y_pred'], labels=['Positive','Neutral','Negative'])
-        print(cm)
-        print('\n' + '='*60 + '\n')
-
-# ---------------------------
-# Save artifacts
-# ---------------------------
-
-def save_artifacts(tfidf, model, prefix='models'):
-    os.makedirs(prefix, exist_ok=True)
-    joblib.dump(tfidf, os.path.join(prefix, 'tfidf_vectorizer.joblib'))
-    joblib.dump(model, os.path.join(prefix, 'sentiment_model.joblib'))
-    print('Artifacts saved to', os.path.abspath(prefix))
-
-# ---------------------------
-# Streamlit dashboard (basic)
-# ---------------------------
-
-def run_streamlit_app(df, tfidf, model):
-    if not STREAMLIT_AVAILABLE:
-        print('Streamlit is not installed. Install it (pip install streamlit) and run: streamlit run <this_script>.')
-        return
-
-    st.title('AI Echo — Sentiment Analysis Dashboard')
-
-    st.sidebar.header('Controls')
-    page = st.sidebar.selectbox('Page', ['Overview','EDA','Model','Predict'])
-
-    if page == 'Overview':
-        st.header('Dataset Overview')
-        st.write('Total reviews:', len(df))
-        st.write(df[['date','rating','sentiment_label','platform','location']].head(50))
-        st.subheader('Sentiment Distribution')
-        st.bar_chart(df['sentiment_label'].value_counts())
-
-    elif page == 'EDA':
-        st.header('Exploratory Data Analysis')
-        st.subheader('Rating Distribution')
         fig1, ax1 = plt.subplots()
-        sns.countplot(x='rating', data=df, ax=ax1)
+        ax1.pie(helpful_counts, labels=helpful_counts.index, autopct='%1.1f%%', startangle=90)
+        ax1.set_title("Helpful vs Non-Helpful Reviews")
         st.pyplot(fig1)
 
-        st.subheader('Average Rating Over Time (Monthly)')
-        df2 = df.dropna(subset=['date']).set_index('date')
-        monthly = df2['rating'].resample('M').mean()
-        st.line_chart(monthly)
+    #12
+    st.subheader("7️⃣ Verified vs Non-Verified User Satisfaction")
 
-        st.subheader('Top keywords by sentiment')
-        keywords = top_keywords_by_sentiment(df, top_n=30)
-        for s, ks in keywords.items():
-            st.write('Sentiment:', s)
-            st.write(pd.DataFrame(ks, columns=['word','count']).head(20))
+    sentiment_dist = df.groupby("verified_purchase")["sentiment"].value_counts(normalize=True).unstack()
 
-    elif page == 'Model':
-        st.header('Model Performance')
-        st.write('Model stored: Logistic Regression (baseline) and Random Forest')
-        # show metrics from training saved objects if available
-        st.write('To compute fresh metrics, run training in the terminal and reload the app.')
+    fig2, ax2 = plt.subplots(figsize=(6,4))
+    sentiment_dist.T.plot(kind="bar", ax=ax2)
+    ax2.set_title("Sentiment split among Verified vs Non-Verified users")
+    ax2.set_ylabel("Percentage (%)")
+    st.pyplot(fig2)
 
-    elif page == 'Predict':
-        st.header('Predict Sentiment')
-        text_input = st.text_area('Enter review text')
-        if st.button('Predict') and text_input.strip():
-            cleaned = tokenize_and_lemmatize(clean_text(text_input))
-            X = tfidf.transform([cleaned])
-            pred = model.predict(X)[0]
-            prob = None
-            if hasattr(model, 'predict_proba'):
-                prob = model.predict_proba(X).max()
-            st.write('Predicted Sentiment:', pred)
-            if prob is not None:
-                st.write('Confidence:', float(prob))
+    col7,col8 = st.columns(2)
 
-# ---------------------------
-# Main execution
-# ---------------------------
+    with col7:
+        #13
+        st.subheader("📌 Average Review Length per Rating")
 
-if __name__ == '__main__':
-    # Load data
-    try:
-        df_raw = load_data(DATA_PATH)
-    except Exception as e:
-        print('Failed to load data:', e)
-        raise
+        avg_len = df.groupby("rating")["review_length"].mean().reset_index()
 
-    print('Raw data shape:', df_raw.shape)
-    df = prepare_dataset(df_raw)
-    print('Prepared data shape:', df.shape)
+        fig1, ax1 = plt.subplots(figsize=(6,4))
+        sns.barplot(data=avg_len, x="rating", y="review_length", ax=ax1)
+        ax1.set_title("Average Review Length by Rating")
+        ax1.set_xlabel("User Rating (1–5)")
+        ax1.set_ylabel("Avg No. of Words")
+        st.pyplot(fig1)
 
-    # Quick EDA plots (will display when run as script)
-    try:
-        plot_rating_distribution(df)
-        plot_sentiment_distribution(df)
-        plot_avg_rating_over_time(df)
-    except Exception as e:
-        print('Plotting failed (maybe running headless).', e)
+    with col8:
+        st.subheader("📦 Review Length Distribution per Rating")
 
-    # Train models
-    tfidf, results = train_models(df)
-    print_evaluation(results)
+        fig2, ax2 = plt.subplots(figsize=(6,4))
+        sns.boxplot(data=df, x="rating", y="review_length", ax=ax2)
+        ax2.set_title("Variation in Review Length by Rating")
+        ax2.set_xlabel("User Rating")
+        ax2.set_ylabel("Review Word Count")
+        st.pyplot(fig2)
 
-    # Choose best model (by f1)
-    best_name = max(results.keys(), key=lambda k: results[k]['f1_score'])
-    best_model = results[best_name]['model']
-    print('Best model chosen:', best_name)
+        #3
+    st.subheader("Sentiment Trends Over Time")
 
-    # Save artifacts
-    save_artifacts(tfidf, best_model, prefix='models')
+    df['date'] = pd.to_datetime(df['date'], errors='coerce')
+    df_time = df.dropna(subset=['date'])
+    df_time['month_year'] = df_time['date'].dt.to_period('M')
+    trend = df_time.groupby(['month_year', 'sentiment']).size().reset_index(name='count')
+    trend_pivot = trend.pivot(index='month_year', columns='sentiment', values='count').fillna(0)
+    fig, ax = plt.subplots(figsize=(12,6))
+    trend_pivot.plot(ax=ax, marker='o')
+    plt.title("Sentiment Trends Over Time")
+    plt.xlabel("Month-Year")
+    plt.ylabel("Number of Reviews")
+    plt.xticks(rotation=45)
+    plt.legend(title="Sentiment")
+    plt.tight_layout()
+    st.pyplot(fig)
 
-    # If Streamlit is running this file, launch the app
-    if STREAMLIT_AVAILABLE:
-        run_streamlit_app(df, tfidf, best_model)
+        #7
+    st.subheader("🌍 Sentiment Distribution by Location")
 
+    location_sentiment = df.groupby(['location', 'sentiment']).size().reset_index(name='count')
+
+    plt.figure(figsize=(12,6))
+    sns.barplot(data=location_sentiment, x='location', y='count', hue='sentiment', order=df['location'].value_counts().index)
+    plt.xticks(rotation=90)
+    plt.title("Sentiment Count per Location")
+    plt.xlabel("Location")
+    plt.ylabel("Number of Reviews")
+    plt.legend(title='Sentiment')
+    plt.tight_layout()
+    st.pyplot(plt.gcf())
+
+        #9
+    st.subheader("🤖 Sentiment Comparison Across ChatGPT Versions")
+
+    version_sentiment = df.groupby(["version", "sentiment"]).size().reset_index(name="count")
+
+    plt.figure(figsize=(10,5))
+    sns.barplot(data=version_sentiment, x="version", y="count", hue="sentiment",
+                order=df["version"].value_counts().index)
+    plt.title("Sentiment Distribution by ChatGPT Version")
+    plt.xlabel("ChatGPT Version")
+    plt.ylabel("Number of Reviews")
+    plt.legend(title="Sentiment")
+    plt.tight_layout()
+    st.pyplot(plt.gcf())
